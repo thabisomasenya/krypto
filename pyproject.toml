@@ -1,0 +1,14 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"   # the Spark image runs Python 3.10
+src = ["producer", "spark/app"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B905"]  # zip(a, a[1:]) pairs are intentionally uneven
+
+[tool.ruff.lint.isort]
+known-first-party = ["producer", "detector", "sinks"]

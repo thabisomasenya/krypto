@@ -1,0 +1,129 @@
+name: crypto-anomaly
+
+x-postgres-env: &postgres-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-crypto}
+  POSTGRES_USER: ${POSTGRES_USER:-crypto}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crypto}
+
+services:
+  kafka:
+    image: apache/kafka:4.2.2
+    container_name: kafka
+    ports:
+      - "9094:9094"   # for clients on your host machine (localhost:9094)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller     # KRaft: no ZooKeeper
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-crypto}
+      POSTGRES_USER: ${POSTGRES_USER:-crypto}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crypto}
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  producer:
+    build: ./producer
+    image: crypto-anomaly/producer
+    container_name: producer
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: crypto-prices
+      SOURCES: ${SOURCES:-binance,coingecko}
+      ASSETS: ${ASSETS:-BTC,ETH,SOL,BNB,XRP,ADA,DOGE}
+      BINANCE_WS_URL: ${BINANCE_WS_URL:-wss://stream.binance.com:9443/stream}
+      BINANCE_QUOTE: ${BINANCE_QUOTE:-USDT}
+      BINANCE_STREAM: ${BINANCE_STREAM:-miniTicker}
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+      COINGECKO_POLL_SECONDS: ${COINGECKO_POLL_SECONDS:-30}
+      SYNTHETIC_SPIKE_PROBABILITY: ${SYNTHETIC_SPIKE_PROBABILITY:-0.003}
+
+  spark:
+    build: ./spark
+    image: crypto-anomaly/spark
+    container_name: spark
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    ports:
+      - "4040:4040"   # Spark UI, including the Structured Streaming tab
+    environment:
+      <<: *postgres-env
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: crypto-prices
+      STARTING_OFFSETS: earliest
+      TRIGGER_SECONDS: "5"
+      DETECTOR_WINDOW_SIZE: ${DETECTOR_WINDOW_SIZE:-60}
+      DETECTOR_MIN_PERIODS: ${DETECTOR_MIN_PERIODS:-20}
+      DETECTOR_Z_THRESHOLD: ${DETECTOR_Z_THRESHOLD:-4.0}
+      DETECTOR_PCT_WINDOW_SECONDS: ${DETECTOR_PCT_WINDOW_SECONDS:-300}
+      DETECTOR_PCT_THRESHOLD: ${DETECTOR_PCT_THRESHOLD:-0.02}
+      DETECTOR_COOLDOWN_SECONDS: ${DETECTOR_COOLDOWN_SECONDS:-60}
+    volumes:
+      - spark-checkpoints:/opt/spark-checkpoints
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    container_name: grafana
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/crypto-anomalies.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      POSTGRES_DB: ${POSTGRES_DB:-crypto}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  kafka-data:
+  postgres-data:
+  spark-checkpoints:
+  grafana-data:

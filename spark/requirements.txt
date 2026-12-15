@@ -1,0 +1,5 @@
+# Python deps for the Spark driver and Python workers.
+# The apache/spark image ships Python 3.10, so pandas stays on the 2.x line.
+pandas==2.3.3
+pyarrow==21.0.0
+psycopg2-binary==2.9.13
