@@ -17,10 +17,13 @@ RUN set -eux; \
       "org/apache/spark/spark-token-provider-kafka-0-10_${SCALA_BINARY}/${SPARK_VERSION}/spark-token-provider-kafka-0-10_${SCALA_BINARY}-${SPARK_VERSION}.jar" \
       "org/apache/kafka/kafka-clients/${KAFKA_CLIENTS_VERSION}/kafka-clients-${KAFKA_CLIENTS_VERSION}.jar" \
       "org/apache/commons/commons-pool2/${COMMONS_POOL2_VERSION}/commons-pool2-${COMMONS_POOL2_VERSION}.jar"; \
-    do curl -fsSLO "$M/$jar"; done
+    do curl -fsSLO --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 "$M/$jar"; done
 
+# Generous timeouts and retries for slow connections (pyarrow alone is ~40 MB).
+# The cache mount keeps finished downloads, so a failed build resumes quickly.
 COPY requirements.txt /tmp/requirements.txt
-RUN pip3 install --no-cache-dir -r /tmp/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip3 install --default-timeout=300 --retries 10 -r /tmp/requirements.txt
 
 COPY app/ /app/
 RUN mkdir -p /opt/spark-checkpoints && chown -R spark:spark /opt/spark-checkpoints /app
